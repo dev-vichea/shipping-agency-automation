@@ -160,6 +160,34 @@ def test_different_printed_totals_remain_alternatives():
     assert {(a.value, a.evidence[0].page) for a in result.alternatives} == {("17", 1), ("19", 2)}
 
 
+def test_packing_pdf_counts_inclusive_carton_ranges_with_source_evidence():
+    data = pdf_with(
+        [
+            (45, 50, "PACKING LIST"),
+            (45, 75, "Invoice No.: RANGE-100"),
+            (45, 120, "Description"),
+            (240, 120, "Cartons"),
+            (345, 120, "Quantity"),
+            (45, 140, "Canvas"),
+            (240, 140, "31-35"),
+            (345, 140, "25"),
+            (45, 160, "Linen"),
+            (240, 160, "41-43"),
+            (45, 180, "Denim"),
+            (240, 180, "49-45"),
+            (345, 180, "12"),
+        ]
+    )
+    [packing] = extract(data, "packing.pdf", uuid4(), "packing_list")
+    packages = [item.fields["packages"] for item in packing.items]
+    assert [value.value for value in packages] == ["5", "3", None]
+    assert [value.unit for value in packages[:2]] == ["PKG", "PKG"]
+    assert [(value.evidence[0].page, value.evidence[0].raw) for value in packages[:2]] == [
+        (1, "31-35"),
+        (1, "41-43"),
+    ]
+
+
 def test_workbook_retains_separate_panels_and_distinct_secondary_sheet():
     book = Workbook()
     ws = book.active

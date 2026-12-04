@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useRef, useState, useTransition, type ReactNode } from "react";
-import { ArrowUpRight, Check, CheckCircle2, ScanSearch, Sparkles } from "lucide-react";
+import { ArrowUpRight, Check, CheckCircle2, Paperclip, ScanSearch, Sparkles } from "lucide-react";
 import { AssignCompanyForm } from "@/features/companies/company-forms";
+import { IntakeForm } from "@/features/intakes/intake-form";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { VerificationWorkspace, type VerificationWorkspaceHandle } from "@/features/review/verification/verification-workspace";
 import { intakeStatus } from "@/features/review/intake-studio-panel";
@@ -13,7 +14,8 @@ import { AdvisoryPanel, Findings } from "@/features/review/review-findings";
 import { Empty, Section, Status } from "@/components/ui/page-layout";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { FileTypeIcon } from "@/components/ui/file-icon";
+import { FileAttachmentList, FileTypeIcon } from "@/components/ui/file-icon";
+import { FormSheet } from "@/components/ui/form-sheet";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from "@/components/ui/breadcrumb";
 import { DialogCloseButton } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -59,6 +61,7 @@ export function DocumentReviewWorkspace({
   const saved = recent && recent.revision === analysis.revision && recent.base === remoteId ? recent.review : workflow.review;
   const busy = saving || refreshing;
   const path = `/intakes/${item.id}`;
+  const canAttach = !["approved", "rejected"].includes(item.state);
   const approval = workflow.decisions.find(
     (entry) => entry.scope === "intake" && entry.decision === "approved" && entry.revision === analysis.revision
   );
@@ -102,6 +105,9 @@ export function DocumentReviewWorkspace({
   const auditCounts = { All: analysis.findings.length, Blockers: tally.MISMATCH, Warnings: tally.WARNING + tally.NEEDS_REVIEW, Passed: tally.PASS };
   const stale = analysis.analysis_revision !== null && analysis.analysis_revision !== analysis.revision;
   const editable = !stale && analysis.state === "available" && ["needs_review", "ready_for_approval", "awaiting_updated_document"].includes(item.state);
+  const hasApprovalDocuments = ["invoice", "packing_list"].every((role) =>
+    analysis.extractions.some((document) => document.role === role && document.status !== "failed")
+  );
 
   function displayedField(target: ReviewField, field: ExtractedField): ExtractedField {
     const translated =
@@ -241,9 +247,19 @@ export function DocumentReviewWorkspace({
           </Breadcrumb>
           <div className="flex flex-wrap items-center gap-2">
             <RefreshButton />
+            {canAttach && (
+              <FormSheet
+                title="Attach documents to this case"
+                trigger={<><Paperclip aria-hidden /> Attach documents</>}
+                outline
+                size="sm"
+              >
+                <IntakeForm caseId={item.id} revisionChoices={item.documents} />
+              </FormSheet>
+            )}
             {share}
             {(item.state === "ready_for_approval" || item.state === "needs_review") && (
-              <Button type="button" size="sm" disabled={busy} onClick={() => caseAction("approve")}>
+              <Button type="button" size="sm" disabled={busy || !editable || !hasApprovalDocuments} onClick={() => caseAction("approve")}>
                 <Check aria-hidden /> Approve
               </Button>
             )}
@@ -303,6 +319,24 @@ export function DocumentReviewWorkspace({
           </div>
           {!item.company_id && !item.import_id && !["approved", "rejected"].includes(item.state) && (
             <AssignCompanyForm companies={companies} caseId={item.id} revision={analysis.revision} />
+          )}
+          {item.documents.length > 0 && (
+            <details className="border-t">
+              <summary className="cursor-pointer px-3 py-2 text-body-sm font-medium">
+                Archived originals ({item.documents.length})
+              </summary>
+              <FileAttachmentList documents={item.documents.map((document) => ({
+                id: document.id,
+                filename: document.original_filename,
+                mime: document.mime,
+              }))} />
+            </details>
+          )}
+          {analysis.state === "available" && analysis.extractions.some((document) => document.status === "failed") && (
+            <p className="border-t px-3 py-2 text-body-sm text-muted-foreground">
+              An archived document could not be read. See Audit &amp; findings for details.
+              {canAttach && " Attach a readable copy as a revision."}
+            </p>
           )}
           {metadata.length > 0 && (
             <dl className="grid grid-cols-2 gap-px border-t bg-border sm:grid-cols-4 md:grid-cols-none md:grid-flow-col md:auto-cols-fr md:grid-rows-1">

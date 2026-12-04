@@ -94,6 +94,78 @@ def test_workspace_and_company_scope_applies_to_read_and_mutation(staff):
     assert first != second
 
 
+def test_fleet_tracking_enriches_dispatches_only_from_unambiguous_visible_imports(staff):
+    from shipping_ai.main import app
+
+    def create_import(company_id, company, reference):
+        path = archive(staff, company_id=company_id)
+        response = staff.post(
+            f"{API}/imports",
+            json={
+                "intake_case_id": path.rsplit("/", 1)[-1],
+                "company": company,
+                "invoice_no": reference,
+                "supplier": f"Supplier for {company}",
+                "consignee": company,
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    def parties(client, reference):
+        response = client.get(f"{API}/fleet/tracking", params={"shipment_ref": reference})
+        assert response.status_code == 200, response.text
+        [trip] = response.json()
+        return trip["supplier"], trip["consignee"]
+
+    workspace(staff, "Fleet remote")
+    remote = new_company(staff, "Remote Company")
+    create_import(remote, "Remote Company", "DUPLICATE-REF")
+    create_import(remote, "Remote Company", "REMOTE-ONLY")
+
+    workspace(staff, "Fleet local")
+    allowed = new_company(staff, "Allowed Company")
+    restricted = new_company(staff, "Restricted Company")
+    create_import(allowed, "Allowed Company", "DUPLICATE-REF")
+    create_import(restricted, "Restricted Company", "RESTRICTED-REF")
+    create_import(allowed, "Allowed Company", "AMBIGUOUS-REF")
+    create_import(allowed, "Allowed Company", "AMBIGUOUS-REF")
+    for reference in ("DUPLICATE-REF", "REMOTE-ONLY", "RESTRICTED-REF", "AMBIGUOUS-REF"):
+        response = staff.post(
+            f"{API}/fleet/dispatches",
+            json={
+                "trip_number": f"TRIP-{reference}",
+                "shipment_ref": reference,
+                "company_name": "Allowed Company",
+                "direction": "outbound",
+                "truck_plate": "TEST-01",
+                "driver_name": "Test Driver",
+                "driver_phone": "+12025550101",
+                "container_no": "TEST-CONTAINER",
+                "seal_no": "TEST-SEAL",
+                "origin": "Test Depot",
+                "destination": "Test Port",
+            },
+        )
+        assert response.status_code == 201, response.text
+
+    assert parties(staff, "DUPLICATE-REF") == ("Supplier for Allowed Company", "Allowed Company")
+    assert parties(staff, "REMOTE-ONLY") == (None, None)
+    assert parties(staff, "AMBIGUOUS-REF") == (None, None)
+    assert parties(staff, "RESTRICTED-REF") == ("Supplier for Restricted Company", "Restricted Company")
+
+    user_id, email = staff_user()
+    assert staff.post(f"{API}/workspace/members", json={"email": email}).status_code == 200
+    assert staff.post(
+        f"{API}/companies/{allowed}/staff", json={"user_ids": [str(user_id)]}
+    ).status_code == 204
+    with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}) as operator:
+        assert operator.post(
+            f"{API}/auth/login", json={"email": email, "password": PASSWORD}
+        ).status_code == 200
+        assert parties(operator, "DUPLICATE-REF") == ("Supplier for Allowed Company", "Allowed Company")
+        assert parties(operator, "RESTRICTED-REF") == (None, None)
+
+
 def test_gmail_oauth_sync_with_replay_and_sender_filter(staff, monkeypatch):
     from shipping_ai.core.config import settings
     from shipping_ai.core.db import session_factory

@@ -7,6 +7,7 @@ import { PdfFileIcon } from "@/components/ui/file-icon";
 import { DocumentCanvasControls, DocumentCanvasSurface, documentCanvasPaper } from "@/features/review/document-canvas-surface";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Empty } from "@/components/ui/page-layout";
 import { highlightMatch } from "../highlight-match";
 import type { Extraction, ExtractedField, Finding, ReviewAnalysis, ReviewField } from "@/lib/contracts";
 import { reviewKey, type ReviewDraft } from "@/features/review/staff-review";
@@ -211,6 +212,7 @@ type PermitDraftPreviewProps = {
   lineItems?: ReviewAnalysis["line_items"];
   findings?: Finding[];
   showStatusBadge?: boolean;
+  emptyPreview?: string;
 };
 
 type PermitInvoiceItem = {
@@ -244,6 +246,7 @@ export function PermitDraftPreview({
   lineItems,
   findings,
   showStatusBadge = true,
+  emptyPreview,
 }: PermitDraftPreviewProps) {
   const sheetTab = controlledSheetTab;
   const [internalTemplate, setInternalTemplate] = useState<PermitTemplate>("cdc_classic");
@@ -297,7 +300,7 @@ export function PermitDraftPreview({
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, [embedded, isExpanded]);
+  }, [embedded, emptyPreview, isExpanded]);
 
 
   useEffect(() => {
@@ -731,7 +734,7 @@ export function PermitDraftPreview({
             <span className="truncate text-xs font-semibold">
               {sheetTab === "inv" ? "Invoice" : sheetTab === "pl" ? "Packing List" : "Bill of Lading"} · {sheetTab === "bl" ? (blNo !== "—" ? blNo : invoiceNo) : invoiceNo}
             </span>
-            {showStatusBadge && (
+            {showStatusBadge && !emptyPreview && (
               <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">{isApproved ? "Approved" : "Draft"}</span>
             )}
           </div>
@@ -773,12 +776,12 @@ export function PermitDraftPreview({
                 </Button>
               </div>
             )}
-            <Button type="button" variant="outline" size="xs" onClick={() => window.print()} title="Print or export as PDF" aria-label="Print Preview" className="h-7 gap-1.5 text-xs"><Printer className="size-3.5" /><span className="hidden sm:inline">Print Preview</span></Button>
-            <Button type="button" variant="outline" size="icon-xs" onClick={() => setIsExpanded(!isExpanded)} title={isExpanded ? "Exit fullscreen" : "Fullscreen preview"} className="size-7">{isExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}</Button>
+            {!emptyPreview && <Button type="button" variant="outline" size="xs" onClick={() => window.print()} title="Print or export as PDF" aria-label="Print Preview" className="h-7 gap-1.5 text-xs"><Printer className="size-3.5" /><span className="hidden sm:inline">Print Preview</span></Button>}
+            {(!emptyPreview || isExpanded) && <Button type="button" variant="outline" size="icon-xs" onClick={() => setIsExpanded(!isExpanded)} title={isExpanded ? "Exit fullscreen" : "Fullscreen preview"} className="size-7">{isExpanded ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}</Button>}
           </div>
         </div>
       </header>
-      <DocumentCanvasSurface
+      {emptyPreview ? <Empty>{emptyPreview}</Empty> : <DocumentCanvasSurface
         viewportRef={viewport}
         viewportLabel="Print preview canvas"
         viewportClassName="p-3 pt-6 sm:p-4 sm:pt-6 md:p-6 md:pt-8"
@@ -2262,7 +2265,7 @@ export function PermitDraftPreview({
             </div>
           )}
         </div>
-      </DocumentCanvasSurface>
+      </DocumentCanvasSurface>}
     </div>
   );
   return isExpanded ? createPortal(preview, document.body) : preview;

@@ -534,11 +534,10 @@ class FleetDriver(Identified, Created, Base):
     __table_args__ = (
         CheckConstraint("status IN ('available','on_trip','off_duty')", name="driver_status"),
         Index("ix_fleet_drivers_workspace", "workspace_id"),
-        Index("ix_fleet_drivers_phone", "phone"),
     )
 
     workspace_id: Mapped[UUID] = mapped_column(
-        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE), index=True
+        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE)
     )
     name: Mapped[str] = mapped_column(String(160), index=True)
     phone: Mapped[str] = mapped_column(String(64), index=True)
@@ -568,7 +567,7 @@ class FleetVehicle(Identified, Created, Base):
     )
 
     workspace_id: Mapped[UUID] = mapped_column(
-        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE), index=True
+        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE)
     )
     plate_number: Mapped[str] = mapped_column(String(64), index=True)
     trailer_plate: Mapped[str | None] = mapped_column(String(64))
@@ -576,7 +575,7 @@ class FleetVehicle(Identified, Created, Base):
     haulier_type: Mapped[str] = mapped_column(String(32), server_default="in_house")
     haulier_name: Mapped[str] = mapped_column(String(160), server_default="Harborway Fleet")
     assigned_driver_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("fleet_drivers.id", ondelete="SET NULL"), index=True
+        ForeignKey("fleet_drivers.id", ondelete="SET NULL")
     )
     assigned_driver_name: Mapped[str | None] = mapped_column(String(160))
     driver_phone: Mapped[str | None] = mapped_column(String(64))
@@ -597,11 +596,10 @@ class FleetDispatch(Identified, Created, Base):
             name="dispatch_milestone",
         ),
         Index("ix_fleet_dispatches_workspace", "workspace_id"),
-        Index("ix_fleet_dispatches_shipment", "shipment_ref"),
     )
 
     workspace_id: Mapped[UUID] = mapped_column(
-        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE), index=True
+        ForeignKey("workspaces.id"), server_default=str(DEFAULT_WORKSPACE)
     )
     trip_number: Mapped[str] = mapped_column(String(64), index=True)
     shipment_ref: Mapped[str] = mapped_column(String(160), index=True)

@@ -435,7 +435,7 @@ def metadata(doc: UUID, sheet: str, rows: list[Row], legacy: dict, role: Role) -
         elif key in {"supplier", "consignee"}:
             accept = party_value
         elif key in {"supplier_address", "consignee_address"}:
-            accept = lambda v: bool(clean(v))
+            accept = clean
         else:
             accept = bool
         source = labelled(rows, doc, sheet, META_LABELS[key], accept=accept) if key in META_LABELS else None
@@ -456,7 +456,7 @@ def metadata(doc: UUID, sheet: str, rows: list[Row], legacy: dict, role: Role) -
             result[key] = field(None)
     # Split multiline consignee into consignee name and consignee_address
     if result.get("consignee") and result["consignee"].value and "\n" in result["consignee"].value:
-        c_lines = [l.strip() for l in result["consignee"].value.splitlines() if l.strip()]
+        c_lines = [line.strip() for line in result["consignee"].value.splitlines() if line.strip()]
         if len(c_lines) > 1:
             result["consignee"] = field(c_lines[0], result["consignee"].evidence)
             if not result.get("consignee_address", field(None)).value:
@@ -464,7 +464,7 @@ def metadata(doc: UUID, sheet: str, rows: list[Row], legacy: dict, role: Role) -
 
     # Split multiline supplier into supplier name and supplier_address
     if result.get("supplier") and result["supplier"].value and "\n" in result["supplier"].value:
-        s_lines = [l.strip() for l in result["supplier"].value.splitlines() if l.strip()]
+        s_lines = [line.strip() for line in result["supplier"].value.splitlines() if line.strip()]
         if len(s_lines) > 1:
             result["supplier"] = field(s_lines[0], result["supplier"].evidence)
             if not result.get("supplier_address", field(None)).value:

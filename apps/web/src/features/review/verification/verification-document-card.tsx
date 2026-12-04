@@ -7,6 +7,7 @@ import { ReviewActions } from "@/features/review/review-actions";
 import { VerificationCardSkeleton } from "@/features/review/verification/verification-skeleton";
 import { VerificationCdcCleanOptions } from "@/features/review/verification/verification-cdc-row";
 import { Button } from "@/components/ui/button";
+import { Empty } from "@/components/ui/page-layout";
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "@/lib/toast";
 import type {
@@ -232,6 +233,7 @@ export interface VerificationDocumentCardProps {
   versions: MasterVersion[];
   admin: boolean;
   disabled: boolean;
+  waitingForAnalysis: boolean;
   pending: number;
   error?: string;
   dirtyCount: number;
@@ -289,6 +291,7 @@ export function VerificationDocumentCard({
   versions,
   admin,
   disabled,
+  waitingForAnalysis,
   pending,
   error,
   dirtyCount,
@@ -507,9 +510,9 @@ export function VerificationDocumentCard({
             {role === "invoice" ? "Commercial Invoice" : "Packing List"}
             {invoiceNo && <span className="text-muted-foreground font-normal"> · {invoiceNo}</span>}
           </h2>
-          <span className="font-mono text-[11px] text-muted-foreground shrink-0">
-            v{original?.version_number ?? 1} · {document?.items.length ?? 0} lines
-          </span>
+          {document && <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+            v{original?.version_number ?? 1} · {document.items.length} lines
+          </span>}
         </div>
 
         <div className="flex items-center gap-3 text-xs">
@@ -546,7 +549,7 @@ export function VerificationDocumentCard({
             </Button>
           )}
 
-          <span role="status" className="text-muted-foreground text-[11px] font-medium min-w-16 text-right">
+          {document && <span role="status" className="text-muted-foreground text-[11px] font-medium min-w-16 text-right">
             {pending > 0
               ? `Saving ${pending}…`
               : error
@@ -554,7 +557,7 @@ export function VerificationDocumentCard({
               : dirtyCount > 0
               ? `${dirtyCount} unsaved`
               : "Saved"}
-          </span>
+          </span>}
 
           <Button
             type="button"
@@ -975,8 +978,14 @@ export function VerificationDocumentCard({
             </div>
           </div>
         </>
-      ) : (
+      ) : waitingForAnalysis ? (
         <VerificationCardSkeleton />
+      ) : (
+        <Empty>
+          {analysis.state === "failed" ? "Document analysis failed. Check the automation run for details." :
+            role === "invoice" ? "No commercial invoice was extracted for this case." :
+              "No packing list was extracted for this case."}
+        </Empty>
       )}
     </div>
   );

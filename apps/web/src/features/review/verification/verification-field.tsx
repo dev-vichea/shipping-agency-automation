@@ -117,8 +117,9 @@ export function VerificationField({
   };
 
   const dirty =
-    text.trim() !== (safeField.value ?? "").trim() ||
-    ((money || hasUnit) && dimension !== (money ? safeField.currency ?? "" : safeField.unit ?? ""));
+    !disabled &&
+    (text.trim() !== initialText.trim() ||
+      ((money || hasUnit) && dimension !== (money ? safeField.currency ?? "" : safeField.unit ?? "")));
   const fieldKey = `${target.document_id}:${target.role}:${target.row ?? 0}:${target.name}`;
 
   useEffect(() => {

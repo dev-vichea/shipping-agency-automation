@@ -1,13 +1,16 @@
 import re
+from collections import defaultdict
 from datetime import datetime
 from uuid import UUID
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import or_, select
 
-from shipping_ai.core.access import require_workspace
+from shipping_ai.core.access import case_access, company_access, require_workspace
 from shipping_ai.core.auth import DB, Staff, browser_origin
 from shipping_ai.models import (
+    Company,
     DocumentExtraction,
     FleetDispatch,
     FleetDriver,
@@ -597,17 +600,21 @@ def get_fleet_tracking(
     veh_map = {v.plate_number.lower().replace(" ", ""): v for v in vehicles}
 
     # Pre-fetch import records and extracted B/L vessel fields for matched references
-    refs = [d.shipment_ref for d in dispatches]
-    imports = (
-        list(db.scalars(select(ImportRecord).where(ImportRecord.invoice_no.in_(refs))))
-        if refs
-        else []
-    )
-    imp_map = {i.invoice_no: i for i in imports}
+    refs = {dispatch.shipment_ref for dispatch in dispatches}
+    imports_by_ref: dict[str, list[ImportRecord]] = defaultdict(list)
+    if refs:
+        for record in db.scalars(
+            select(ImportRecord)
+            .join(IntakeCase, ImportRecord.intake_case_id == IntakeCase.id)
+            .join(Company, ImportRecord.company_id == Company.id)
+            .where(ImportRecord.invoice_no.in_(refs), case_access(db), company_access(db))
+        ):
+            imports_by_ref[record.invoice_no].append(record)
+    imp_map = {ref: records[0] for ref, records in imports_by_ref.items() if len(records) == 1}
 
     extracted_bl_by_case: dict[UUID, dict[str, str]] = {}
-    if imports:
-        case_ids = [i.intake_case_id for i in imports]
+    if imp_map:
+        case_ids = [record.intake_case_id for record in imp_map.values()]
         ext_rows = db.execute(
             select(IntakeCase.id, DocumentExtraction.payload)
             .join(

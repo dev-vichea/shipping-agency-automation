@@ -287,6 +287,13 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
   const blExtraction =
     analysis.extractions.find((entry) => entry.role === "final_bl") ??
     analysis.extractions.find((entry) => entry.role === "draft_bl");
+  const waitingForAnalysis = analysis.state === "pending" && ["queued", "processing"].includes(item.state);
+  const previewDocument = previewSheetTab === "inv" ? invoice : previewSheetTab === "pl" ? packing : blExtraction;
+  const emptyPreview = previewDocument && !["failed", "unsupported_layout"].includes(previewDocument.status)
+    ? undefined
+    : waitingForAnalysis
+      ? "The preview will appear after analysis."
+      : "No preview is available for this document. Check the archived originals and audit findings.";
   const originalBlDoc = useMemo(() => {
     const docs = item.documents ?? [];
     return (
@@ -811,7 +818,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
 
   function changeRole(next: typeof role) {
     if (next === role) return;
-    if (dirtyFields.size > 0 || hasIncompleteDesc) {
+    if (!disabled && (dirtyFields.size > 0 || hasIncompleteDesc)) {
       setLeaveAlertMessage(
         dirtyFields.size > 0
           ? `You have ${dirtyFields.size} unsaved edit${dirtyFields.size > 1 ? "s" : ""}. If you leave without saving, your changes may be lost.`
@@ -836,7 +843,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
     const handleLinkClick = (e: MouseEvent) => {
       const anchor = (e.target as HTMLElement).closest("a");
       if (!anchor || !anchor.href || anchor.target === "_blank") return;
-      if (dirtyFields.size > 0 || hasIncompleteDesc) {
+      if (!disabled && (dirtyFields.size > 0 || hasIncompleteDesc)) {
         e.preventDefault();
         e.stopPropagation();
         const href = anchor.href;
@@ -853,18 +860,18 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
     };
     window.addEventListener("click", handleLinkClick, true);
     return () => window.removeEventListener("click", handleLinkClick, true);
-  }, [dirtyFields.size, hasIncompleteDesc]);
+  }, [disabled, dirtyFields.size, hasIncompleteDesc]);
 
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (dirtyFields.size > 0 || hasIncompleteDesc) {
+      if (!disabled && (dirtyFields.size > 0 || hasIncompleteDesc)) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
-  }, [dirtyFields.size, hasIncompleteDesc]);
+  }, [disabled, dirtyFields.size, hasIncompleteDesc]);
 
   const quotaChecks = findings.filter(
     (check) =>
@@ -1391,8 +1398,10 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
 
       {disabled && (
         <p className="mb-3 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          {analysis.state !== "available"
-            ? "Waiting for the current document analysis. Earlier evidence is read-only."
+          {analysis.state === "failed"
+            ? "Document analysis failed. Check Automation for the failed run."
+            : waitingForAnalysis
+              ? "Waiting for the current document analysis. Earlier evidence is read-only."
             : "This revision is read-only. Reprocess revised documents to start another review."}
         </p>
       )}
@@ -1451,6 +1460,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
               versions={versions}
               admin={admin}
               disabled={disabled}
+              waitingForAnalysis={waitingForAnalysis}
               pending={pending}
               error={error}
               dirtyCount={dirtyFields.size}
@@ -1525,7 +1535,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
                         size="xs"
                         variant="outline"
                         aria-label="INV (Invoice)"
-                        disabled={pending > 0 || dirtyFields.size > 0}
+                        disabled={!disabled && (pending > 0 || dirtyFields.size > 0)}
                         onClick={() => {
                           setPreviewSheetTab("inv");
                           if (role !== "invoice") changeRole("invoice");
@@ -1538,7 +1548,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
                         size="xs"
                         variant="outline"
                         aria-label="PL (Packing List)"
-                        disabled={pending > 0 || dirtyFields.size > 0}
+                        disabled={!disabled && (pending > 0 || dirtyFields.size > 0)}
                         onClick={() => {
                           setPreviewSheetTab("pl");
                           if (role !== "packing_list") changeRole("packing_list");
@@ -1561,6 +1571,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
               ) : (
                 <PermitDraftPreview
                   embedded
+                  emptyPreview={emptyPreview}
                   searchQuery={previewSearch}
                   onMatchCountChange={setPreviewMatchCount}
                   sheetTab={previewSheetTab}
@@ -1574,7 +1585,7 @@ export const VerificationWorkspace = forwardRef<VerificationWorkspaceHandle, Ver
                   }}
                   template={template}
                   onTemplateChange={setTemplate}
-                  switchingDisabled={pending > 0 || dirtyFields.size > 0}
+                  switchingDisabled={!disabled && (pending > 0 || dirtyFields.size > 0)}
                   invoiceExt={invoice}
                   packingExt={packing}
                   blExt={blExtraction}

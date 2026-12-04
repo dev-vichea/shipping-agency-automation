@@ -2,6 +2,7 @@
 
 import re
 from bisect import bisect_right
+from decimal import Decimal
 
 import pymupdf
 
@@ -26,10 +27,23 @@ FOOTER = re.compile(
 )
 WEIGHT_UNIT = re.compile(r"\b(?:kg|kgs|lb|lbs|tonnes?)\b|公斤|千克|គីឡូក្រាម", re.I)
 VOLUME_UNIT = re.compile(r"\b(?:cbm|m3)\b|m³", re.I)
+PACKAGE_RANGE = re.compile(
+    r"^(?:(?:case|ctn|carton|pkg|box|no\.?)\s*)?(\d+)\s*(?:[-~～至到/]|to)\s*(\d+)",
+    re.I,
+)
 
 
 def raw(lines):
     return " ".join(line.text for line in lines).strip()
+
+
+def numeric_value(key, value):
+    number = decimal(value)
+    if key == "packages" and number is None and (match := PACKAGE_RANGE.match(value)):
+        start, end = map(int, match.groups())
+        if end >= start:
+            return Decimal(end - start + 1)
+    return number
 
 
 def positioned_headers(layout):
@@ -138,8 +152,8 @@ def parse_rows(layout, doc, rows, start):
             return headings[columns[key]] if key in columns else []
 
         desc = source("description")
-        numerical = {key for key in NUMERIC if decimal(raw(source(key))) is not None}
-        if not desc or not (numerical - {"amount"}):
+        numbers = {key: numeric_value(key, raw(source(key))) for key in NUMERIC}
+        if not desc or not any(numbers[key] is not None for key in NUMERIC - {"amount"}):
             # A continuation line inside a ruled cell is already part of its description.
             continue
         proposed = {key: field(None) for key in ROW_FIELDS}
@@ -154,17 +168,7 @@ def parse_rows(layout, doc, rows, start):
             citations = layout.evidence(doc, lines)
             code, units = None, None
             if key in NUMERIC:
-                number = decimal(value)
-                if key == "packages" and number is None and value:
-                    m = re.match(
-                        r"^(?:(?:case|ctn|carton|pkg|box|no\.?)\s*)?(\d+)\s*(?:[-~～至到/]|to)\s*(\d+)",
-                        value.strip(),
-                        re.I,
-                    )
-                    if m:
-                        s, e = int(m.group(1)), int(m.group(2))
-                        if e >= s:
-                            number = Decimal(e - s + 1)
+                number = numbers[key]
                 if number is None or number < 0:
                     continue
                 value = format(number, "f")

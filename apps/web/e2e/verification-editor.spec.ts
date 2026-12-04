@@ -16,6 +16,56 @@ async function login(page: Page) {
   await expect(page).not.toHaveURL(/\/login/);
 }
 
+test("incomplete intake shows its original and accepts missing documents on the same case", async ({ page }) => {
+  await login(page);
+  const workspace = await page.request.post("/api/v1/workspaces", {
+    data: { name: "Incomplete intake " + randomUUID().slice(0, 8) },
+  });
+  expect(workspace.ok()).toBe(true);
+  const filename = "synthetic-unreadable-bl.pdf";
+  const original = Buffer.from("%PDF-1.4\nSynthetic unreadable attachment\n%%EOF\n");
+  const receipt = await page.request.post("/api/v1/intakes/upload", {
+    multipart: {
+      provider_message_id: randomUUID(),
+      classification: "draft_bl",
+      files: { name: filename, mimeType: "application/pdf", buffer: original },
+    },
+  });
+  expect(receipt.ok()).toBe(true);
+  const id = (await receipt.json()).case_id;
+  const path = "/api/v1/intakes/" + id;
+  const analysis = async (): Promise<ReviewAnalysis> =>
+    (await page.request.get(path + "/analysis")).json();
+  await expect.poll(async () => (await analysis()).state, { timeout: 30_000 }).toBe("available");
+  expect((await analysis()).extractions).toEqual([
+    expect.objectContaining({ role: "draft_bl", status: "failed", error: "unreadable_pdf" }),
+  ]);
+
+  await page.goto("/review/" + id + "/verification");
+  await expect(page.getByText("An archived document could not be read.", { exact: false })).toBeVisible();
+  await expect(page.getByText("No commercial invoice was extracted for this case.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Print Preview", exact: true })).toHaveCount(0);
+  await page.getByText("Archived originals (1)", { exact: true }).click();
+  const downloadUrl = await page.getByRole("link", { name: "Download " + filename, exact: true }).getAttribute("href");
+  expect(downloadUrl).toBeTruthy();
+  expect(await (await page.request.get(downloadUrl!)).body()).toEqual(original);
+
+  await page.getByRole("button", { name: "Attach documents", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Attach documents to this case" });
+  await dialog.getByLabel("Attachments", { exact: true }).setInputFiles(resolve("../api/tests/fixtures/supplier-review.xlsx"));
+  await dialog.getByRole("button", { name: "Archive arrival", exact: true }).click();
+  await expect.poll(async () => {
+    const current = await analysis();
+    return current.state === "available" && current.extractions.some(({ role }) => role === "invoice");
+  }, { timeout: 35_000 }).toBe(true);
+  await page.reload();
+  await expect(page.getByText("Archived originals (2)", { exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Invoice Invoice Number", exact: true })).toHaveValue("INV-FIXTURE-101");
+  await expect(page.getByRole("button", { name: "Print Preview", exact: true })).toBeVisible();
+  expect(await (await page.request.get(downloadUrl!)).body()).toEqual(original);
+});
+
 test("verification edits real document cells, synchronizes print previews, confirms individually and reviews inline CDC", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1100 });
   const errors: string[] = [];
