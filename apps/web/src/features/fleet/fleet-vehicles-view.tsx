@@ -569,22 +569,10 @@ export function FleetVehiclesView() {
 
         return (
           <DispatchDialog
-            trip={{
-              id: "",
-              trip_number: `TRIP-2026-${Math.floor(100 + Math.random() * 900)}`,
-              shipment_ref: "RE2612049",
-              company_name: "XIN CAI FU",
-              direction: "inbound",
+            defaults={{
               truck_plate: v.plate_number,
-              trailer_plate: v.trailer_plate ?? "",
-              driver_name: v.assigned_driver_name ?? "Seng Vichea",
-              driver_phone: v.driver_phone ?? "012 889 912",
-              container_no: "TGHU1234567",
-              seal_no: "ML-KH84920",
-              origin: "PAS (Sihanoukville Port)",
-              destination: "Xin Cai Fu Factory (Prey Sar, Dangkao, Phnom Penh)",
-              milestone: "dispatched",
-              eta: "Today, 17:00",
+              driver_name: v.assigned_driver_name ?? undefined,
+              driver_phone: v.assigned_driver_name ? v.driver_phone ?? undefined : undefined,
             }}
             vehicles={vehicles}
             drivers={drivers}

@@ -8,6 +8,7 @@ import { Empty } from "@/components/ui/page-layout";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { DocumentCanvas, type DocumentSourceOption } from "@/features/review/document-canvas";
 import { ResizableSplit } from "@/features/review/resizable-split";
+import { reviewKey } from "@/features/review/staff-review";
 import { PermitDraftPreview, type PermitTemplate } from "@/features/review/verification/permit-draft-preview";
 import type { ImportDetail, MasterVersion, ReviewAnalysis, StaffReview } from "@/lib/contracts";
 import { formatFieldValue, formatDecimal } from "@/lib/format";
@@ -32,6 +33,10 @@ export function ImportDocumentReview({
   const [template, setTemplate] = useState<PermitTemplate>("cdc_classic");
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputId = useId();
+  const reviewedFields = useMemo(
+    () => new Map(saved?.changes.map(({ edit, after }) => [reviewKey(edit), after])),
+    [saved]
+  );
 
   const invoiceExt = useMemo(() => {
     return analysis?.extractions.find((e) => e.role === "invoice");
@@ -581,6 +586,7 @@ export function ImportDocumentReview({
                 blExt={blExt}
                 selectedMaster={selectedMaster}
                 mappings={saved?.mappings ?? []}
+                reviewedFields={reviewedFields}
                 candidates={saved?.candidates ?? analysis?.candidates ?? []}
                 companyName={importRecord.company}
                 reference={importRecord.invoice_no}

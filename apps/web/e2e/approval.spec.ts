@@ -1,11 +1,308 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { expect, test } from "@playwright/test";
-import type { CaseDetail, ImportDetail, MasterVersion, PermitDraft, ReviewAnalysis, ReviewWorkflow, StaffReview } from "../src/lib/contracts";
+import { expect, test, type Page } from "@playwright/test";
+import type { CaseDetail, ImportDetail, MasterVersion, PermitDraft, ReviewAnalysis, ReviewCorrection, ReviewWorkflow, StaffReview } from "../src/lib/contracts";
+import { documentFieldLabel } from "../src/lib/format";
 
 const fixture = (name: string) => resolve("../api/tests/fixtures", name);
 const origin = process.env.SHIPPING_E2E_URL ?? "http://localhost:3000";
+
+test("audit actions save against the current review and protect a newer review", async ({ page }) => {
+  const email = process.env.SHIPPING_E2E_EMAIL;
+  const password = process.env.SHIPPING_E2E_PASSWORD;
+  if (!email || !password) throw new Error("Configure the local E2E staff account.");
+  await page.route("https://telegram.org/**", (route) => route.abort());
+  await page.context().setExtraHTTPHeaders({ Origin: origin });
+  await page.goto("/login");
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Operations overview" })).toBeVisible();
+
+  const workspace = await page.request.post("/api/v1/workspaces", {
+    data: { name: `Audit review ${randomUUID().slice(0, 8)}` },
+  });
+  expect(workspace.ok()).toBe(true);
+  const files = new FormData();
+  files.set("provider_message_id", randomUUID());
+  for (const name of ["supplier-review.xlsx", "draft-bl-review.pdf"]) {
+    files.append("files", new File([new Uint8Array(await readFile(fixture(name)))], name));
+  }
+  const receipt = await page.request.post("/api/v1/intakes/simulate", { multipart: files });
+  expect(receipt.ok()).toBe(true);
+  const { case_id: caseId } = await receipt.json();
+  const path = `/api/v1/intakes/${caseId}`;
+  const readAnalysis = async (): Promise<ReviewAnalysis> => (await page.request.get(`${path}/analysis`)).json();
+  const readWorkflow = async (): Promise<ReviewWorkflow> => (await page.request.get(`${path}/review`)).json();
+  await expect.poll(async () => (await readAnalysis()).state, { timeout: 30_000 }).toBe("available");
+  const { revision } = await readAnalysis();
+  const workflow = await readWorkflow();
+  expect(workflow.review).toBeNull();
+  const issue = workflow.issues?.find(({ can_resolve }) => can_resolve);
+  if (!issue) throw new Error("The synthetic shipment must have a resolvable audit finding.");
+
+  await page.goto(`/review/${caseId}`);
+  const audit = page.getByRole("dialog", { name: "Audit & Compliance" });
+  const correctionNote = audit.getByRole("textbox", { name: "Note", exact: true });
+  const saveRequest = audit.getByRole("button", { name: "Save request" });
+  const openAudit = () => page.getByRole("button", { name: /Audit & findings/ }).click();
+  const openCorrectionRequest = () => audit.getByText("Request correction", { exact: true }).click();
+  const submitAudit = async (submit: () => Promise<void>, priorId: string | null) => {
+    const [response] = await Promise.all([
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `${path}/review` && response.request().method() === "POST"
+      ),
+      submit(),
+    ]);
+    expect(response.request().postDataJSON()).toMatchObject({
+      expected_revision: revision,
+      expected_review_id: priorId,
+    });
+    return response;
+  };
+
+  await openAudit();
+  await audit.getByText("Resolve with note", { exact: true }).click();
+  const resolution = audit.getByLabel(`${documentFieldLabel(issue.name)} · ${issue.message}`, { exact: true }).first();
+  const resolutionNote = "Verified the discrepancy against the synthetic shipment documents.";
+  await resolution.fill(resolutionNote);
+  const resolutionResponse = await submitAudit(
+    () => resolution.locator("xpath=ancestor::form").getByRole("button", { name: "Save resolution" }).click(),
+    null,
+  );
+  expect(resolutionResponse.ok(), await resolutionResponse.text()).toBe(true);
+  const resolved: StaffReview = await resolutionResponse.json();
+  expect(resolved.resolutions).toContainEqual({ key: issue.key, note: resolutionNote });
+
+  await openCorrectionRequest();
+  const requestedNote = "Please confirm the synthetic packing list values.";
+  await correctionNote.fill(requestedNote);
+  const requestResponse = await submitAudit(() => saveRequest.click(), resolved.id);
+  expect(requestResponse.ok(), await requestResponse.text()).toBe(true);
+  const requested: StaffReview = await requestResponse.json();
+  expect(requested.request_correction).toBe(requestedNote);
+
+  const clearResponse = await submitAudit(() => audit.getByRole("button", { name: "Clear request" }).click(), requested.id);
+  expect(clearResponse.ok(), await clearResponse.text()).toBe(true);
+  const cleared: StaffReview = await clearResponse.json();
+  expect(cleared.request_correction).toBeNull();
+  await expect(saveRequest).toBeEnabled();
+
+  const newerNote = "Another staff review requested a revised synthetic packing list.";
+  const newerResponse = await page.request.post(`${path}/review`, {
+    data: {
+      expected_revision: revision,
+      expected_review_id: cleared.id,
+      resolutions: cleared.resolutions,
+      request_correction: newerNote,
+    },
+  });
+  expect(newerResponse.ok(), await newerResponse.text()).toBe(true);
+  const newer: StaffReview = await newerResponse.json();
+  const retryNote = "Please confirm the latest synthetic packing list revision.";
+  await correctionNote.fill(retryNote);
+  const conflict = await submitAudit(() => saveRequest.click(), cleared.id);
+  expect(conflict.status()).toBe(409);
+  await expect(audit.getByRole("alert")).toHaveText("This review has changed. Refresh before saving.");
+  expect((await readWorkflow()).review).toMatchObject({ id: newer.id, request_correction: newerNote });
+
+  await page.reload();
+  await openAudit();
+  await openCorrectionRequest();
+  await expect(correctionNote).toHaveValue(newerNote);
+  await correctionNote.fill(retryNote);
+  const retry = await submitAudit(() => saveRequest.click(), newer.id);
+  expect(retry.ok(), await retry.text()).toBe(true);
+  const retried: StaffReview = await retry.json();
+  expect((await readWorkflow()).review).toMatchObject({
+    id: retried.id,
+    request_correction: retryNote,
+    resolutions: [{ key: issue.key, note: resolutionNote }],
+  });
+});
+
+async function setupDecisionCase(
+  page: Page,
+  additionalCorrections: (analysis: ReviewAnalysis) => ReviewCorrection[] = () => [],
+) {
+  const email = process.env.SHIPPING_E2E_EMAIL;
+  const password = process.env.SHIPPING_E2E_PASSWORD;
+  if (!email || !password) throw new Error("Configure the local E2E staff account.");
+  const pageErrors: Error[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error));
+  await page.route("https://telegram.org/**", (route) => route.abort());
+  await page.context().setExtraHTTPHeaders({ Origin: origin });
+  await page.goto("/login");
+  await page.getByLabel("Work email").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Operations overview" })).toBeVisible();
+
+  const workspace = await page.request.post("/api/v1/workspaces", {
+    data: { name: `Decision review ${randomUUID().slice(0, 8)}` },
+  });
+  expect(workspace.ok(), await workspace.text()).toBe(true);
+  // The workbook supplies both invoice and packing list, so the case doesn't require a transport review.
+  const filename = "supplier-review.xlsx";
+  const files = new FormData();
+  files.set("provider_message_id", randomUUID());
+  files.append("files", new File([new Uint8Array(await readFile(fixture(filename)))], filename));
+  const receipt = await page.request.post("/api/v1/intakes/simulate", { multipart: files });
+  expect(receipt.ok(), await receipt.text()).toBe(true);
+  const { case_id: caseId } = await receipt.json();
+  const path = `/api/v1/intakes/${caseId}`;
+  const readAnalysis = async (): Promise<ReviewAnalysis> => (await page.request.get(`${path}/analysis`)).json();
+  await expect.poll(async () => (await readAnalysis()).state, { timeout: 30_000 }).toBe("available");
+  const analysis = await readAnalysis();
+  const packing = analysis.extractions.find(({ role }) => role === "packing_list");
+  const item = packing?.items[0];
+  if (!packing || !item) throw new Error("The synthetic shipment must include a packing list item.");
+  const extra = additionalCorrections(analysis);
+  const response = await page.request.post(`${path}/review`, {
+    data: {
+      expected_revision: analysis.revision,
+      expected_review_id: null,
+      corrections: [
+        ...[
+          { name: "quantity", value: "12" },
+          { name: "unit_price", value: "2.50", currency: "USD" },
+        ].map((correction) => ({
+          document_id: packing.document_id,
+          role: packing.role,
+          row: item.row,
+          note: "Verified against the synthetic supplier invoice.",
+          ...correction,
+        })),
+        ...extra,
+      ],
+    },
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  const review: StaffReview = await response.json();
+  expect(review.changes).toHaveLength(2 + extra.length);
+  const readWorkflow = async (): Promise<ReviewWorkflow> => (await page.request.get(`${path}/review`)).json();
+  return { caseId, path, revision: analysis.revision, review, readWorkflow, readAnalysis, pageErrors };
+}
+
+test("rejection decision response refreshes the case and preserves the review", async ({ page }) => {
+  const { caseId, path, revision, review, readWorkflow, pageErrors } = await setupDecisionCase(page);
+  await page.goto(`/review/${caseId}`);
+  await page.getByRole("button", { name: /Audit & findings/ }).click();
+  const audit = page.getByRole("dialog", { name: "Audit & Compliance" });
+  await audit.locator("summary").filter({ hasText: /^Reject intake$/ }).click();
+  const notes = "Rejected after checking the synthetic shipment review.";
+  await audit.getByRole("textbox", { name: "Reason" }).fill(notes);
+  const [response] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${path}/reject` && entry.request().method() === "POST"),
+    audit.getByRole("button", { name: "Reject intake", exact: true }).click(),
+  ]);
+  expect(response.request().postDataJSON()).toEqual({ expected_revision: revision, review_id: review.id, notes });
+  expect(response.ok(), await response.text()).toBe(true);
+  expect(await response.json()).toMatchObject({ decision: "rejected", import_id: null });
+  await audit.getByRole("button", { name: "Close audit drawer" }).click();
+  await expect(page.locator("header").getByText("Rejected", { exact: true })).toBeVisible();
+
+  const persisted: CaseDetail = await (await page.request.get(path)).json();
+  expect(persisted.state).toBe("rejected");
+  expect((await readWorkflow()).review).toMatchObject({ id: review.id, corrections: review.corrections });
+  expect(pageErrors).toEqual([]);
+});
+
+test("processed decision response refreshes the approved case and preserves the review", async ({ page }) => {
+  const { caseId, path, revision, review, readWorkflow, pageErrors } = await setupDecisionCase(page);
+  expect(review.blockers).toEqual([]);
+  const approval = await page.request.post(`${path}/approve`, {
+    data: {
+      expected_revision: revision,
+      review_id: review.id,
+      notes: "Approved after verifying the synthetic shipment review.",
+    },
+  });
+  expect(approval.ok(), await approval.text()).toBe(true);
+  const { approval_id: approvalId } = await approval.json();
+  expect((await readWorkflow()).processed).toBeNull();
+
+  await page.goto(`/review/${caseId}`);
+  const markProcessed = page.getByRole("button", { name: "Add to Processed", exact: true });
+  const processed = page.getByText("Processed", { exact: true });
+  const [response] = await Promise.all([
+    page.waitForResponse((entry) => new URL(entry.url()).pathname === `${path}/processed` && entry.request().method() === "POST"),
+    markProcessed.click(),
+  ]);
+  expect(response.request().postDataJSON()).toEqual({ expected_revision: revision, approval_id: approvalId });
+  expect(response.ok(), await response.text()).toBe(true);
+  const activity = await response.json();
+  expect(activity).toMatchObject({ at: expect.any(String), actor_id: review.actor_id });
+  await expect(processed).toBeVisible();
+  await expect(markProcessed).toHaveCount(0);
+  await page.reload();
+  await expect(processed).toBeVisible();
+  expect(await readWorkflow()).toMatchObject({
+    processed: activity,
+    review: { id: review.id, corrections: review.corrections },
+  });
+  expect(pageErrors).toEqual([]);
+});
+
+test("approved preview keeps staff corrections and leaves original extraction intact", async ({ page }) => {
+  const correctedDescription = "Woven-label";
+  const correctedAddress = "99 Harbor Test Lane";
+  const { path, revision, review, readAnalysis, pageErrors } = await setupDecisionCase(page, ({ extractions }) => {
+    const invoice = extractions.find(({ role }) => role === "invoice");
+    const packing = extractions.find(({ role }) => role === "packing_list");
+    const item = invoice?.items[0];
+    if (!invoice || !packing || !item) throw new Error("The synthetic case must contain an invoice and packing list.");
+    return [
+      {
+        document_id: invoice.document_id,
+        role: "invoice",
+        row: item.row,
+        name: "description",
+        value: correctedDescription,
+        unit: null,
+        currency: null,
+        note: "Verified the goods description against the synthetic invoice.",
+      },
+      {
+        document_id: packing.document_id,
+        role: "packing_list",
+        row: null,
+        name: "supplier_address",
+        value: correctedAddress,
+        unit: null,
+        currency: null,
+        note: "Verified the address for the synthetic packing list.",
+      },
+    ];
+  });
+  expect(review.blockers).toEqual([]);
+  const approval = await page.request.post(`${path}/approve`, {
+    data: { expected_revision: revision, review_id: review.id, notes: "Approved the synthetic preview corrections." },
+  });
+  expect(approval.ok(), await approval.text()).toBe(true);
+  const { import_id: importId } = await approval.json();
+
+  await page.goto(`/imports/${importId}?tab=documents`);
+  const invoiceSheet = page.locator('[data-permit-print-sheet="inv"]');
+  const correctedItem = invoiceSheet.getByRole("row").filter({ hasText: correctedDescription.toUpperCase() });
+  await expect(correctedItem).toBeVisible();
+  await expect(correctedItem.getByRole("cell", { name: "2.50", exact: true })).toBeVisible();
+  await expect(invoiceSheet.getByText(correctedAddress, { exact: true })).toHaveCount(0);
+
+  await page.getByRole("group", { name: "Print document" }).getByRole("button", { name: "PL (Packing List)" }).click();
+  const packingSheet = page.locator('[data-permit-print-sheet="pl"]');
+  await expect(packingSheet.getByText(correctedAddress, { exact: true })).toBeVisible();
+
+  const { extractions } = await readAnalysis();
+  for (const { edit, before } of review.changes) {
+    if (edit.name !== "description" && edit.name !== "supplier_address") continue;
+    const source = extractions.find(({ role, document_id }) => role === edit.role && document_id === edit.document_id);
+    const fields = edit.row === null ? source?.fields : source?.items.find(({ row }) => row === edit.row)?.fields;
+    expect(fields?.[edit.name]?.value ?? null).toBe(before.value ?? null);
+  }
+  expect(pageErrors).toEqual([]);
+});
 
 test("staff corrects a discrepancy and approves one import with a permit and report", async ({ page }) => {
   const email = process.env.SHIPPING_E2E_EMAIL;

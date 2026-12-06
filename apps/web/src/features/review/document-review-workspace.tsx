@@ -136,14 +136,14 @@ export function DocumentReviewWorkspace({
     }
   }, []);
 
-  async function updateReview(action: () => Promise<StaffReview>) {
+  async function runReviewAction<T>(action: () => Promise<T>, onSuccess?: (result: T) => void) {
     setSaving(true);
     setActionError("");
     try {
-      const review = await action();
-      setRecent({ revision: analysis.revision, base: remoteId, review });
+      const result = await action();
+      onSuccess?.(result);
       startRefresh(() => router.refresh());
-      return review;
+      return result;
     } catch (error) {
       const message = error instanceof Error ? error.message : "Review update failed";
       setActionError(message);
@@ -154,13 +154,25 @@ export function DocumentReviewWorkspace({
     }
   }
 
+  function updateReview(action: () => Promise<StaffReview>) {
+    return runReviewAction(action, (review) => {
+      setRecent({ revision: analysis.revision, base: remoteId, review });
+    });
+  }
+
   async function saveReview(draft: ReviewDraft) {
-    return updateReview(() => write(`${path}/review`, { ...draft, expected_revision: analysis.revision }));
+    return updateReview(() =>
+      write<StaffReview>(`${path}/review`, {
+        ...draft,
+        expected_revision: analysis.revision,
+        expected_review_id: saved?.id ?? null,
+      })
+    );
   }
 
   async function decide(kind: "approve" | "reject" | "processed", notes = "Approved after staff review.", reviewId?: string | null) {
-    await updateReview(() =>
-      write(
+    await runReviewAction(() =>
+      write<unknown>(
         `${path}/${kind}`,
         kind === "processed"
           ? { expected_revision: analysis.revision, approval_id: approval?.id }

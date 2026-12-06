@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { ImportDetailView } from "@/features/imports/import-detail-view";
-import type { CaseDetail, ImportDetail, MasterVersion, PermitDraft, ReviewAnalysis, ReviewWorkflow } from "@/lib/contracts";
+import type { CaseDetail, ImportDetail, MasterVersion, PermitDraft, ReviewAnalysis, ReviewWorkflow, StaffReview } from "@/lib/contracts";
 import { lastPageOffset, pageSize, parseOffset } from "@/lib/pagination";
 import { companyParam, scopedPath } from "@/lib/scope";
 import { api } from "@/lib/server-api";
@@ -38,9 +38,14 @@ export default async function ImportPage({
     api<MasterVersion[]>("/cdc/versions?limit=100").catch(() => []),
   ]);
 
-  const permitPending = workflow?.decisions.find(
-    (event) => event.scope === "intake" && event.decision === "approved"
-  )?.permit_pending;
+  const approval = workflow?.decisions.find(
+    (event) => event.scope === "intake" && event.decision === "approved" && event.import_id === record.id
+  );
+  const permitPending = approval?.permit_pending;
+  const currentReview = workflow?.review ?? null;
+  const saved = record.intake_case_id && approval?.review_id && approval.review_id !== currentReview?.id
+    ? await api<StaffReview>(`/intakes/${record.intake_case_id}/review/${approval.review_id}`)
+    : currentReview;
 
   return (
     <ImportDetailView
@@ -54,6 +59,7 @@ export default async function ImportPage({
       permitPending={permitPending}
       caseDetail={caseDetail}
       analysis={analysis}
+      saved={saved}
       versions={versions}
       paginationPath={scopedPath(`/imports/${record.id}`, companyParam(query.company_id))}
     />

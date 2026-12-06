@@ -13,8 +13,9 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Section } from "@/components/ui/page-layout";
+import { DispatchDialog } from "@/features/fleet/dispatch-dialog";
 import { RouteTrackerMap } from "@/features/fleet/route-tracker-map";
-import { fetchFleetTracking, updateDispatch, createDispatch } from "@/features/fleet/fleet-api";
+import { fetchFleetTracking, updateDispatch } from "@/features/fleet/fleet-api";
 import type { DispatchTrip } from "@/lib/contracts";
 import { resolveLocation, getMilestoneInfo } from "@/lib/geo-routing";
 import { toast } from "@/lib/toast";
@@ -28,6 +29,33 @@ export interface ImportShipmentTrackerProps {
   isApproved?: boolean;
 }
 
+type TrackingStatus = "loading" | "ready" | "error";
+
+function ImportDispatchAction({ invoiceNo, company, consignee, eta, status, onReload }: {
+  invoiceNo: string;
+  company: string;
+  consignee?: string | null;
+  eta?: string | null;
+  status: TrackingStatus;
+  onReload: () => void;
+}) {
+  if (status === "error") {
+    return <Button size="sm" variant="outline" onClick={onReload}>Retry loading dispatch</Button>;
+  }
+  return (
+    <DispatchDialog
+      defaults={{ shipment_ref: invoiceNo, company_name: company || consignee || "", direction: "inbound", eta }}
+      createTrigger={
+        <Button size="sm" className="gap-1.5 shadow-xs" disabled={status !== "ready"}>
+          <Truck className="h-3.5 w-3.5" aria-hidden />
+          Dispatch Delivery Truck
+        </Button>
+      }
+      onSaved={onReload}
+    />
+  );
+}
+
 export function ImportShipmentTracker({
   invoiceNo,
   company,
@@ -37,14 +65,16 @@ export function ImportShipmentTracker({
 }: ImportShipmentTrackerProps) {
   const [trips, setTrips] = useState<DispatchTrip[]>([]);
   const [showSeaLeg, setShowSeaLeg] = useState(true);
-  const [creatingTrip, setCreatingTrip] = useState(false);
+  const [trackingStatus, setTrackingStatus] = useState<TrackingStatus>("loading");
 
   const loadTrip = useCallback(async () => {
     try {
       const data = await fetchFleetTracking({ shipment_ref: invoiceNo });
       setTrips(data.length > 0 ? data : await fetchFleetTracking({ q: invoiceNo }));
+      setTrackingStatus("ready");
     } catch (err) {
       console.error("Failed to load dispatch trip for import:", err);
+      setTrackingStatus("error");
     }
   }, [invoiceNo]);
 
@@ -54,6 +84,11 @@ export function ImportShipmentTracker({
   }, [loadTrip]);
 
   const activeTrip = trips.length > 0 ? trips[0] : null;
+
+  function reloadTrip() {
+    setTrackingStatus("loading");
+    void loadTrip();
+  }
 
   // Resolve estimated ports & destinations
   const originPort = useMemo(() => resolveLocation(supplier || "Ningbo Port", "origin"), [supplier]);
@@ -108,34 +143,6 @@ export function ImportShipmentTracker({
       toast.saved(`Delivery status updated to ${nextMilestone.replace("_", " ")}`);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Failed to update trip milestone");
-    }
-  };
-
-  const handleQuickDispatch = async () => {
-    setCreatingTrip(true);
-    try {
-      const newTrip = await createDispatch({
-        trip_number: `TRP-${Date.now().toString().slice(-6)}`,
-        shipment_ref: invoiceNo,
-        company_name: company || "Harborway Client",
-        direction: "inbound",
-        truck_plate: "3A-7890 PP",
-        driver_name: "Sokha Heng",
-        driver_phone: "+855 12 889 900",
-        container_no: "WHLU9283741",
-        seal_no: "SL-49201",
-        origin: "Sihanoukville Autonomous Port (PAS)",
-        destination: destFactory.label,
-        milestone: "dispatched",
-        eta: eta || "Today 16:30",
-        notes: `Inbound delivery for invoice ${invoiceNo}`,
-      });
-      await loadTrip();
-      toast.saved(`Dispatch created: Trip ${newTrip.trip_number} assigned to truck ${newTrip.truck_plate}`);
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to create quick dispatch");
-    } finally {
-      setCreatingTrip(false);
     }
   };
 
@@ -221,15 +228,8 @@ export function ImportShipmentTracker({
                 Showing predicted delivery highway path below.
               </p>
             </div>
-            <Button
-              size="sm"
-              onClick={handleQuickDispatch}
-              disabled={creatingTrip}
-              className="gap-1.5 shadow-xs"
-            >
-              <Truck className="h-3.5 w-3.5" />
-              {creatingTrip ? "Assigning Truck…" : "Dispatch Delivery Truck"}
-            </Button>
+            <ImportDispatchAction invoiceNo={invoiceNo} company={company} consignee={consignee}
+              eta={eta} status={trackingStatus} onReload={reloadTrip} />
           </div>
         ) : (
           <div className="space-y-2">
